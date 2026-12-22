@@ -249,6 +249,7 @@ class Icscream:
         self._n_perm = n_perm
         self._secondary_normalization = secondary_normalization
         self._kriging_scaling = None
+        self._kriging_offset = None
 
         if covariance_collection == "SquaredExponential":
             input_covariance_collection = []
@@ -1092,11 +1093,10 @@ class Icscream:
         """
         Compute the affine rescaling of the secondary inputs used by the kriging step.
 
-        The scaling factor of a secondary input is the inverse of its range in the
-        learning sample, so that its rescaled values span a unit range, namely
-        [min / range, max / range] (which is [0, 1] only when the minimum is 0).
-        The transformation is linear, without translation. A zero range leaves the
-        factor equal to 1. Kriging inputs are ordered as the explanatory inputs
+        Each secondary input is mapped to [0, 1] by the affine transformation
+        (x - min) / range, where min and range come from the learning sample,
+        so that its rescaled values lie exactly in [0, 1]. A zero range leaves
+        the input unchanged. Kriging inputs are ordered as the explanatory inputs
         followed by the secondary influential inputs.
 
         Notes
@@ -1108,13 +1108,18 @@ class Icscream:
         n_secondary = len(self._X_Secondary_Influential_Inputs_after_aggregation)
         if not self._secondary_normalization or n_secondary == 0:
             self._kriging_scaling = None
+            self._kriging_offset = None
             return
-        ranges = np.array(self._x_learn.getMax()) - np.array(self._x_learn.getMin())
+        minimum = np.array(self._x_learn.getMin())
+        ranges = np.array(self._x_learn.getMax()) - minimum
         scaling = np.ones(self._x_learn.getDimension())
+        offset = np.zeros(self._x_learn.getDimension())
         for k in range(self._x_learn.getDimension() - n_secondary, self._x_learn.getDimension()):
             if ranges[k] > 0:
                 scaling[k] = 1.0 / ranges[k]
+                offset[k] = minimum[k] / ranges[k]
         self._kriging_scaling = scaling
+        self._kriging_offset = offset
 
     def _to_kriging_space(self, sample):
         """
@@ -1133,7 +1138,9 @@ class Icscream:
         """
         if self._kriging_scaling is None:
             return sample
-        scaled = ot.Sample(np.array(sample) * self._kriging_scaling)
+        scaled = ot.Sample(
+            np.array(sample) * self._kriging_scaling - self._kriging_offset
+        )
         scaled.setDescription(sample.getDescription())
         return scaled
 
