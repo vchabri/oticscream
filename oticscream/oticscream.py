@@ -164,6 +164,7 @@ class Icscream:
         output_quantile_order=0.9,
         p_value_threshold=0.05,
         n_perm=200,
+        secondary_normalization=True,
     ):
         """
         Initialize the model with input/output data, distributions, and configuration parameters.
@@ -194,6 +195,12 @@ class Icscream:
             Threshold for statistical significance in permutation tests (default is 0.05).
         n_perm : int, optional
             Number of permutations used in statistical tests (default is 200).
+        secondary_normalization : bool, optional
+            If True (default), the secondary inputs are rescaled by their range in
+            the learning sample before the kriging step. This makes the shared scale
+            of the isotropic covariance model meaningful for heterogeneous inputs.
+            The user-facing samples (conditional means and probabilities) stay in the
+            original space.
 
         Raises
         ------
@@ -240,6 +247,8 @@ class Icscream:
         )[0]
         self._p_value_threshold = p_value_threshold
         self._n_perm = n_perm
+        self._secondary_normalization = secondary_normalization
+        self._kriging_scaling = None
 
         if covariance_collection == "SquaredExponential":
             input_covariance_collection = []
@@ -1074,6 +1083,58 @@ class Icscream:
         self._x_validation = self._x_data[validation_indices]
         self._y_validation = self._y_data[validation_indices]
 
+        # Rescale the secondary inputs using the ranges of the learning sample
+        self._set_secondary_normalization()
+        self._x_learn = self._to_kriging_space(self._x_learn)
+        self._x_validation = self._to_kriging_space(self._x_validation)
+
+    def _set_secondary_normalization(self):
+        """
+        Compute the affine rescaling of the secondary inputs used by the kriging step.
+
+        The scaling factor of a secondary input is the inverse of its range in the
+        learning sample, so that its rescaled values lie in [0, 1]. A zero range
+        leaves the factor equal to 1. Kriging inputs are ordered as the explanatory
+        inputs followed by the secondary influential inputs.
+
+        Notes
+        -----
+        - The factors are computed on the learning sample only, to avoid leaking
+          the validation sample into the model.
+        - Primary (explanatory) inputs are not rescaled.
+        """
+        n_secondary = len(self._X_Secondary_Influential_Inputs_after_aggregation)
+        if not self._secondary_normalization or n_secondary == 0:
+            self._kriging_scaling = None
+            return
+        ranges = np.array(self._x_learn.getMax()) - np.array(self._x_learn.getMin())
+        scaling = np.ones(self._x_learn.getDimension())
+        for k in range(self._x_learn.getDimension() - n_secondary, self._x_learn.getDimension()):
+            if ranges[k] > 0:
+                scaling[k] = 1.0 / ranges[k]
+        self._kriging_scaling = scaling
+
+    def _to_kriging_space(self, sample):
+        """
+        Apply the secondary-input rescaling to a sample expressed in the original space.
+
+        Parameters
+        ----------
+        sample : openturns.Sample
+            Sample whose columns follow the kriging input order.
+
+        Returns
+        -------
+        openturns.Sample
+            The same sample with rescaled secondary columns (a copy), or the input
+            sample itself when no rescaling is active.
+        """
+        if self._kriging_scaling is None:
+            return sample
+        scaled = ot.Sample(np.array(sample) * self._kriging_scaling)
+        scaled.setDescription(sample.getDescription())
+        return scaled
+
     def build_and_run_kriging_metamodel(
         self, optimization_algo="LN_COBYLA", nsample_multistart=10
     ):
@@ -1457,7 +1518,9 @@ class Icscream:
         return joint_distribution
 
     def compute_mean(self):
-        return self._kriging_metamodel(self._full_sample).computeMean()[0]
+        return self._kriging_metamodel(
+            self._to_kriging_space(self._full_sample)
+        ).computeMean()[0]
 
     def compute_1D_conditional_mean(self, varindex, value):
 
@@ -1472,7 +1535,9 @@ class Icscream:
 
         # Apply the predictor to compute 1D conditional mean
         # --------------
-        output_sample_frozen_column = self._kriging_metamodel(full_sample_frozen_column)
+        output_sample_frozen_column = self._kriging_metamodel(
+            self._to_kriging_space(full_sample_frozen_column)
+        )
         one_dimensional_conditional_mean = output_sample_frozen_column.computeMean()
 
         return one_dimensional_conditional_mean
@@ -1518,7 +1583,9 @@ class Icscream:
 
         # Apply the predictor to compute 2D conditional mean
         # --------------
-        output_sample_frozen_column = self._kriging_metamodel(full_sample_frozen_column)
+        output_sample_frozen_column = self._kriging_metamodel(
+            self._to_kriging_space(full_sample_frozen_column)
+        )
         two_dimensional_conditional_mean = output_sample_frozen_column.computeMean()
 
         return two_dimensional_conditional_mean
@@ -1568,7 +1635,9 @@ class Icscream:
 
         # Apply the predictor to compute the GP conditional mean wrt all the penalized inputs
         # --------------
-        output_sample_frozen_column = self._kriging_metamodel(full_sample_frozen_column)
+        output_sample_frozen_column = self._kriging_metamodel(
+            self._to_kriging_space(full_sample_frozen_column)
+        )
         all_penalized_conditional_mean = output_sample_frozen_column.computeMean()
 
         return all_penalized_conditional_mean
@@ -1598,9 +1667,10 @@ class Icscream:
 
         # Apply the metamodel predictor and variance operators
         # --------------
+        kriging_sample = self._to_kriging_space(full_sample)
         cov_cond = ot.GaussianProcessConditionalCovariance(self._kriging_result)
-        mean_Gp = cov_cond.getConditionalMean(full_sample)
-        var_Gp = cov_cond.getConditionalMarginalVariance(full_sample)
+        mean_Gp = cov_cond.getConditionalMean(kriging_sample)
+        var_Gp = cov_cond.getConditionalMarginalVariance(kriging_sample)
 
         # Compute the ratio and integrand
         # --------------
