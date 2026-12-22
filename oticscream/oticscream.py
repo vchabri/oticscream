@@ -164,7 +164,7 @@ class Icscream:
         output_quantile_order=0.9,
         p_value_threshold=0.05,
         n_perm=200,
-        secondary_normalization=True,
+        input_normalization=True,
     ):
         """
         Initialize the model with input/output data, distributions, and configuration parameters.
@@ -195,12 +195,14 @@ class Icscream:
             Threshold for statistical significance in permutation tests (default is 0.05).
         n_perm : int, optional
             Number of permutations used in statistical tests (default is 200).
-        secondary_normalization : bool, optional
-            If True (default), the secondary inputs are rescaled by their range in
-            the learning sample before the kriging step. This makes the shared scale
-            of the isotropic covariance model meaningful for heterogeneous inputs.
-            The user-facing samples (conditional means and probabilities) stay in the
-            original space.
+        input_normalization : bool, optional
+            If True (default), every kriging input is mapped to [0, 1] by the affine
+            transformation (x - min) / range, with min and range taken from the
+            learning sample. This makes the shared scale of the isotropic covariance
+            model meaningful for heterogeneous inputs, and the OpenTURNS scale bounds
+            uniform across variables. For inputs with their own ARD scale it is a
+            reparameterization. The user-facing samples (conditional means and
+            probabilities) stay in the original space.
 
         Raises
         ------
@@ -247,7 +249,7 @@ class Icscream:
         )[0]
         self._p_value_threshold = p_value_threshold
         self._n_perm = n_perm
-        self._secondary_normalization = secondary_normalization
+        self._input_normalization = input_normalization
         self._kriging_scaling = None
         self._kriging_offset = None
 
@@ -1084,29 +1086,30 @@ class Icscream:
         self._x_validation = self._x_data[validation_indices]
         self._y_validation = self._y_data[validation_indices]
 
-        # Rescale the secondary inputs using the ranges of the learning sample
-        self._set_secondary_normalization()
+        # Rescale the kriging inputs using the ranges of the learning sample
+        self._set_input_normalization()
         self._x_learn = self._to_kriging_space(self._x_learn)
         self._x_validation = self._to_kriging_space(self._x_validation)
 
-    def _set_secondary_normalization(self):
+    def _set_input_normalization(self):
         """
-        Compute the affine rescaling of the secondary inputs used by the kriging step.
+        Compute the affine rescaling of the kriging inputs.
 
-        Each secondary input is mapped to [0, 1] by the affine transformation
-        (x - min) / range, where min and range come from the learning sample,
-        so that its rescaled values lie exactly in [0, 1]. A zero range leaves
-        the input unchanged. Kriging inputs are ordered as the explanatory inputs
-        followed by the secondary influential inputs.
+        Each kriging input is mapped to [0, 1] by (x - min) / range, where min and
+        range come from the learning sample, so that its rescaled values lie exactly
+        in [0, 1]. A zero range leaves the input unchanged. Kriging inputs are
+        ordered as the explanatory inputs followed by the secondary influential
+        inputs.
 
         Notes
         -----
         - The factors are computed on the learning sample only, to avoid leaking
           the validation sample into the model.
-        - Primary (explanatory) inputs are not rescaled.
+        - For inputs with their own ARD scale, this is a reparameterization of the
+          same model family. For the isotropic block, it removes the heterogeneity
+          of the input ranges.
         """
-        n_secondary = len(self._X_Secondary_Influential_Inputs_after_aggregation)
-        if not self._secondary_normalization or n_secondary == 0:
+        if not self._input_normalization:
             self._kriging_scaling = None
             self._kriging_offset = None
             return
@@ -1114,7 +1117,7 @@ class Icscream:
         ranges = np.array(self._x_learn.getMax()) - minimum
         scaling = np.ones(self._x_learn.getDimension())
         offset = np.zeros(self._x_learn.getDimension())
-        for k in range(self._x_learn.getDimension() - n_secondary, self._x_learn.getDimension()):
+        for k in range(self._x_learn.getDimension()):
             if ranges[k] > 0:
                 scaling[k] = 1.0 / ranges[k]
                 offset[k] = minimum[k] / ranges[k]
@@ -1123,7 +1126,7 @@ class Icscream:
 
     def _to_kriging_space(self, sample):
         """
-        Apply the secondary-input rescaling to a sample expressed in the original space.
+        Apply the kriging-input rescaling to a sample expressed in the original space.
 
         Parameters
         ----------

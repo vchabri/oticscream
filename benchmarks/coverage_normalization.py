@@ -73,7 +73,7 @@ def run_seed(seed):
             df_aleatory=dfx[ALEATORY],
             df_output=output_sample.asDataFrame(),
             n_perm=N_PERM,
-            secondary_normalization=normalization,
+            input_normalization=normalization,
         )
         ic.perform_GSA_study()
         ic.perform_TSA_study()
