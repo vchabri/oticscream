@@ -1093,9 +1093,11 @@ class Icscream:
         Compute the affine rescaling of the secondary inputs used by the kriging step.
 
         The scaling factor of a secondary input is the inverse of its range in the
-        learning sample, so that its rescaled values lie in [0, 1]. A zero range
-        leaves the factor equal to 1. Kriging inputs are ordered as the explanatory
-        inputs followed by the secondary influential inputs.
+        learning sample, so that its rescaled values span a unit range, namely
+        [min / range, max / range] (which is [0, 1] only when the minimum is 0).
+        The transformation is linear, without translation. A zero range leaves the
+        factor equal to 1. Kriging inputs are ordered as the explanatory inputs
+        followed by the secondary influential inputs.
 
         Notes
         -----
