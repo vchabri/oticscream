@@ -7,6 +7,7 @@ split, for several seeds.
 
 Usage: python benchmarks/coverage_normalization.py [seed ...]
 """
+import os
 import sys
 import time as tm
 from pathlib import Path
@@ -37,6 +38,9 @@ NSIM = 250
 N_PERM = 200
 TEST_RATIO = 0.2
 SEEDS = [int(s) for s in sys.argv[1:]] or [0]
+# HETERO=1 gives each input a different order of magnitude (1 to 1e4)
+HETERO = os.environ.get("HETERO") == "1"
+SCALING = 10.0 ** np.array([j % 5 for j in range(20)]) if HETERO else np.ones(20)
 
 
 def coverage_and_q2(icscream, z):
@@ -58,6 +62,8 @@ def run_seed(seed):
     output_sample = ot.SymbolicFunction(INPUT_NAMES, ["Y"], FRIEDMAN_FORMULA)(input_sample)
     output_sample.setDescription(["Y"])
     dfx = pd.DataFrame(np.array(input_sample), columns=INPUT_NAMES)
+    if HETERO:
+        dfx = dfx * SCALING
 
     rows = []
     for label, normalization in [("range-normalized", True), ("isotropic (current)", False)]:
@@ -86,6 +92,7 @@ def run_seed(seed):
 
 
 def main():
+    print("heterogeneous input ranges:", HETERO, "| scaling factors:", SCALING)
     rows = []
     for seed in SEEDS:
         rows += run_seed(seed)
