@@ -547,6 +547,15 @@ class Icscream:
         The target region is defined as the interval `[empirical_quantile, ∞)`.
         A smoothed exponential function is used to approximate the indicator function
         for this region.
+
+        OpenTURNS discretizes the output covariance model on the filtered output.
+        The output kernel used by the TSA is therefore always the energy distance
+        kernel, rebuilt on the filtered output: it requires no correlation length
+        to be chosen on the filtered scale, and it is characteristic on $[0, 1]$.
+        The input kernels, and the kernels used by the GSA and CSA, are unchanged
+        since they are defined on the non-filtered output. As a consequence, HSIC
+        values of the TSA are not comparable to those of the GSA and CSA; only the
+        R2-HSIC indices and the rankings are.
         """
         critical_domain = ot.Interval(self._empirical_quantile, float("inf"))
         dist_to_critical_domain = ot.DistanceToDomainFunction(critical_domain)
@@ -555,8 +564,16 @@ class Icscream:
         phi = ot.ParametricFunction(f, [1], [smoothing_parameter])
         filter_function = ot.ComposedFunction(phi, dist_to_critical_domain)
 
+        # OpenTURNS discretizes the output covariance model on the *filtered*
+        # output. The output kernel of the TSA is therefore imposed as the
+        # energy distance kernel, rebuilt on that sample: it has no correlation
+        # length to tune on the filtered scale and is characteristic on [0, 1].
+        filtered_output = filter_function(self._sample_output)
+        tsa_covariance_collection = list(self._covariance_collection)
+        tsa_covariance_collection[-1] = build_EnergyDistance_pdkernel(filtered_output)
+
         self._TSA_study = ot.HSICEstimatorTargetSensitivity(
-            self._covariance_collection,
+            tsa_covariance_collection,
             self._sample_input,
             self._sample_output,
             hsic_estimator_type,
@@ -1065,6 +1082,13 @@ class Icscream:
 
         # Perform KH on the whole dataset in order to arange it. Then, select the first 'n-validation_size' points to use them for training.
         validation_size = int(self._x_data.getSize() * test_ratio)
+        if not 0 < validation_size < self._x_data.getSize():
+            raise ValueError(
+                "test_ratio={} gives validation_size={} for {} points: "
+                "both sets must be non empty.".format(
+                    test_ratio, validation_size, self._x_data.getSize()
+                )
+            )
         greedy_sp = otkd.GreedySupportPoints(
             candidate_set=self._x_data
         )  # Energy distance kernel
@@ -1076,9 +1100,27 @@ class Icscream:
         )  # to remove in the future
         print(">> validation_size =", validation_size)
 
-        # Build the learn and validation indices
-        learn_indices = greedy_sp_indices[0:-validation_size]
-        validation_indices = greedy_sp_indices[len(learn_indices) :]
+        # The greedy selection is done with replacement: keep the first occurrence
+        # of each index, then complete with the candidates that were never selected
+        # so that all the points are partitioned.
+        unique_ordered_indices = list(dict.fromkeys(greedy_sp_indices))
+        selected = set(unique_ordered_indices)
+        remaining_indices = [
+            i for i in range(self._x_data.getSize()) if i not in selected
+        ]
+        # Randomize the completion: otherwise the validation points would follow
+        # the arbitrary index order. It is reproducible through the global seed.
+        for i in range(len(remaining_indices) - 1, 0, -1):
+            j = int(ot.RandomGenerator.Generate() * (i + 1))
+            remaining_indices[i], remaining_indices[j] = (
+                remaining_indices[j],
+                remaining_indices[i],
+            )
+        unique_ordered_indices.extend(remaining_indices)
+
+        # Build strictly disjoint learn and validation indices
+        learn_indices = unique_ordered_indices[0:-validation_size]
+        validation_indices = unique_ordered_indices[len(learn_indices) :]
 
         # Build the learn and validation samples
         self._x_learn = self._x_data[learn_indices]
