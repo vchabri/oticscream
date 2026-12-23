@@ -164,6 +164,7 @@ class Icscream:
         output_quantile_order=0.9,
         p_value_threshold=0.05,
         n_perm=200,
+        input_normalization=True,
     ):
         """
         Initialize the model with input/output data, distributions, and configuration parameters.
@@ -194,6 +195,14 @@ class Icscream:
             Threshold for statistical significance in permutation tests (default is 0.05).
         n_perm : int, optional
             Number of permutations used in statistical tests (default is 200).
+        input_normalization : bool, optional
+            If True (default), every kriging input is mapped to [0, 1] by the affine
+            transformation (x - min) / range, with min and range taken from the
+            learning sample. This makes the shared scale of the isotropic covariance
+            model meaningful for heterogeneous inputs, and the OpenTURNS scale bounds
+            uniform across variables. For inputs with their own ARD scale it is a
+            reparameterization. The user-facing samples (conditional means and
+            probabilities) stay in the original space.
 
         Raises
         ------
@@ -240,6 +249,9 @@ class Icscream:
         )[0]
         self._p_value_threshold = p_value_threshold
         self._n_perm = n_perm
+        self._input_normalization = input_normalization
+        self._kriging_scaling = None
+        self._kriging_offset = None
 
         if covariance_collection == "SquaredExponential":
             input_covariance_collection = []
@@ -1074,6 +1086,67 @@ class Icscream:
         self._x_validation = self._x_data[validation_indices]
         self._y_validation = self._y_data[validation_indices]
 
+        # Rescale the kriging inputs using the ranges of the learning sample
+        self._set_input_normalization()
+        self._x_learn = self._to_kriging_space(self._x_learn)
+        self._x_validation = self._to_kriging_space(self._x_validation)
+
+    def _set_input_normalization(self):
+        """
+        Compute the affine rescaling of the kriging inputs.
+
+        Each kriging input is mapped to [0, 1] by (x - min) / range, where min and
+        range come from the learning sample, so that its rescaled values lie exactly
+        in [0, 1]. A zero range leaves the input unchanged. Kriging inputs are
+        ordered as the explanatory inputs followed by the secondary influential
+        inputs.
+
+        Notes
+        -----
+        - The factors are computed on the learning sample only, to avoid leaking
+          the validation sample into the model.
+        - For inputs with their own ARD scale, this is a reparameterization of the
+          same model family. For the isotropic block, it removes the heterogeneity
+          of the input ranges.
+        """
+        if not self._input_normalization:
+            self._kriging_scaling = None
+            self._kriging_offset = None
+            return
+        minimum = np.array(self._x_learn.getMin())
+        ranges = np.array(self._x_learn.getMax()) - minimum
+        scaling = np.ones(self._x_learn.getDimension())
+        offset = np.zeros(self._x_learn.getDimension())
+        for k in range(self._x_learn.getDimension()):
+            if ranges[k] > 0:
+                scaling[k] = 1.0 / ranges[k]
+                offset[k] = minimum[k] / ranges[k]
+        self._kriging_scaling = scaling
+        self._kriging_offset = offset
+
+    def _to_kriging_space(self, sample):
+        """
+        Apply the kriging-input rescaling to a sample expressed in the original space.
+
+        Parameters
+        ----------
+        sample : openturns.Sample
+            Sample whose columns follow the kriging input order.
+
+        Returns
+        -------
+        openturns.Sample
+            The same sample with rescaled secondary columns (a copy), or the input
+            sample itself when no rescaling is active.
+        """
+        if self._kriging_scaling is None:
+            return sample
+        scaled = ot.Sample(
+            np.array(sample) * self._kriging_scaling - self._kriging_offset
+        )
+        scaled.setDescription(sample.getDescription())
+        return scaled
+
     def build_and_run_kriging_metamodel(
         self, optimization_algo="LN_COBYLA", nsample_multistart=10
     ):
@@ -1457,7 +1530,9 @@ class Icscream:
         return joint_distribution
 
     def compute_mean(self):
-        return self._kriging_metamodel(self._full_sample).computeMean()[0]
+        return self._kriging_metamodel(
+            self._to_kriging_space(self._full_sample)
+        ).computeMean()[0]
 
     def compute_1D_conditional_mean(self, varindex, value):
 
@@ -1472,7 +1547,9 @@ class Icscream:
 
         # Apply the predictor to compute 1D conditional mean
         # --------------
-        output_sample_frozen_column = self._kriging_metamodel(full_sample_frozen_column)
+        output_sample_frozen_column = self._kriging_metamodel(
+            self._to_kriging_space(full_sample_frozen_column)
+        )
         one_dimensional_conditional_mean = output_sample_frozen_column.computeMean()
 
         return one_dimensional_conditional_mean
@@ -1518,7 +1595,9 @@ class Icscream:
 
         # Apply the predictor to compute 2D conditional mean
         # --------------
-        output_sample_frozen_column = self._kriging_metamodel(full_sample_frozen_column)
+        output_sample_frozen_column = self._kriging_metamodel(
+            self._to_kriging_space(full_sample_frozen_column)
+        )
         two_dimensional_conditional_mean = output_sample_frozen_column.computeMean()
 
         return two_dimensional_conditional_mean
@@ -1568,7 +1647,9 @@ class Icscream:
 
         # Apply the predictor to compute the GP conditional mean wrt all the penalized inputs
         # --------------
-        output_sample_frozen_column = self._kriging_metamodel(full_sample_frozen_column)
+        output_sample_frozen_column = self._kriging_metamodel(
+            self._to_kriging_space(full_sample_frozen_column)
+        )
         all_penalized_conditional_mean = output_sample_frozen_column.computeMean()
 
         return all_penalized_conditional_mean
@@ -1598,9 +1679,10 @@ class Icscream:
 
         # Apply the metamodel predictor and variance operators
         # --------------
+        kriging_sample = self._to_kriging_space(full_sample)
         cov_cond = ot.GaussianProcessConditionalCovariance(self._kriging_result)
-        mean_Gp = cov_cond.getConditionalMean(full_sample)
-        var_Gp = cov_cond.getConditionalMarginalVariance(full_sample)
+        mean_Gp = cov_cond.getConditionalMean(kriging_sample)
+        var_Gp = cov_cond.getConditionalMarginalVariance(kriging_sample)
 
         # Compute the ratio and integrand
         # --------------
