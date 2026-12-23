@@ -16,6 +16,7 @@ import openturns as ot
 print("OpenTURNS version:", ot.__version__)
 import openturns.viewer as otv
 
+from scipy.spatial import cKDTree
 from scipy.spatial.distance import pdist, squareform
 
 import pandas as pd
@@ -80,12 +81,14 @@ def build_EnergyDistance_pdkernel(sample):
     return EnergyDistance_pdkernel
 
 
-def get_indices(greedysupportpoints, sample):
+def get_indices(greedysupportpoints, sample, tol=1e-10):
     """
     Retrieve the indices of sample points within the candidate set.
 
     Given a subsample of the candidate set, this function returns the indices of those points
     as they appear in the candidate set stored in the `greedysupportpoints` object.
+    Points are matched up to a tolerance, so that a point that has been slightly modified
+    (for instance by a float conversion) is still recognized.
 
     Parameters
     ----------
@@ -93,6 +96,9 @@ def get_indices(greedysupportpoints, sample):
         An object that contains the full candidate set as an attribute `_candidate_set`.
     sample : list of list of float
         A 2D list representing a subsample of points from the candidate set.
+    tol : float, optional
+        Matching tolerance, relative to the largest range of the candidate set
+        along a coordinate (default is 1e-10).
 
     Returns
     -------
@@ -103,28 +109,35 @@ def get_indices(greedysupportpoints, sample):
     Raises
     ------
     ValueError
-        If `sample` is not a 2D array or if any point in `sample` is not found
-        exactly once in the candidate set.
+        If `sample` is not a 2D array, if any point in `sample` has no match in the
+        candidate set, or if it matches several candidates (duplicates in the candidate set).
     """
     sample = np.array(sample)
     if len(sample.shape) != 2:
         raise ValueError(
             "Not a sample: shape is {} instead of 2.".format(len(sample.shape))
         )
-    candidate_array = np.array(
-        greedysupportpoints._candidate_set
-    )  # convert to numpy array so np.where works
+    candidate_array = np.array(greedysupportpoints._candidate_set)
+    span = np.ptp(candidate_array, axis=0).max() or 1.0
+    matches = cKDTree(candidate_array).query_ball_point(sample, r=tol * span)
     indices = []
-    for sample_index, pt in enumerate(sample):
-        index = np.where((candidate_array == pt).prod(axis=1))[0]
-        if len(index) != 1:
+    for sample_index, (pt, found) in enumerate(zip(sample, matches)):
+        if len(found) == 0:
             raise ValueError(
                 "The point {}, with index {} in the sample, is not in the candidate set.".format(
                     pt, sample_index
                 )
             )
-        indices.extend(index)
+        if len(found) > 1:
+            raise ValueError(
+                "The point {}, with index {} in the sample, matches {} candidates: "
+                "the candidate set contains duplicates.".format(
+                    pt, sample_index, len(found)
+                )
+            )
+        indices.append(found[0])
     return indices
+
 
 
 class Icscream:
