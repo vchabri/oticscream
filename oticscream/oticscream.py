@@ -547,6 +547,15 @@ class Icscream:
         The target region is defined as the interval `[empirical_quantile, ∞)`.
         A smoothed exponential function is used to approximate the indicator function
         for this region.
+
+        OpenTURNS discretizes the output covariance model on the filtered output.
+        The output kernel used by the TSA is therefore always the energy distance
+        kernel, rebuilt on the filtered output: it requires no correlation length
+        to be chosen on the filtered scale, and it is characteristic on $[0, 1]$.
+        The input kernels, and the kernels used by the GSA and CSA, are unchanged
+        since they are defined on the non-filtered output. As a consequence, HSIC
+        values of the TSA are not comparable to those of the GSA and CSA; only the
+        R2-HSIC indices and the rankings are.
         """
         critical_domain = ot.Interval(self._empirical_quantile, float("inf"))
         dist_to_critical_domain = ot.DistanceToDomainFunction(critical_domain)
@@ -555,8 +564,16 @@ class Icscream:
         phi = ot.ParametricFunction(f, [1], [smoothing_parameter])
         filter_function = ot.ComposedFunction(phi, dist_to_critical_domain)
 
+        # OpenTURNS discretizes the output covariance model on the *filtered*
+        # output. The output kernel of the TSA is therefore imposed as the
+        # energy distance kernel, rebuilt on that sample: it has no correlation
+        # length to tune on the filtered scale and is characteristic on [0, 1].
+        filtered_output = filter_function(self._sample_output)
+        tsa_covariance_collection = list(self._covariance_collection)
+        tsa_covariance_collection[-1] = build_EnergyDistance_pdkernel(filtered_output)
+
         self._TSA_study = ot.HSICEstimatorTargetSensitivity(
-            self._covariance_collection,
+            tsa_covariance_collection,
             self._sample_input,
             self._sample_output,
             hsic_estimator_type,
