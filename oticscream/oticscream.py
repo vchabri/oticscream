@@ -1082,6 +1082,13 @@ class Icscream:
 
         # Perform KH on the whole dataset in order to arange it. Then, select the first 'n-validation_size' points to use them for training.
         validation_size = int(self._x_data.getSize() * test_ratio)
+        if not 0 < validation_size < self._x_data.getSize():
+            raise ValueError(
+                "test_ratio={} gives validation_size={} for {} points: "
+                "both sets must be non empty.".format(
+                    test_ratio, validation_size, self._x_data.getSize()
+                )
+            )
         greedy_sp = otkd.GreedySupportPoints(
             candidate_set=self._x_data
         )  # Energy distance kernel
@@ -1093,9 +1100,27 @@ class Icscream:
         )  # to remove in the future
         print(">> validation_size =", validation_size)
 
-        # Build the learn and validation indices
-        learn_indices = greedy_sp_indices[0:-validation_size]
-        validation_indices = greedy_sp_indices[len(learn_indices) :]
+        # The greedy selection is done with replacement: keep the first occurrence
+        # of each index, then complete with the candidates that were never selected
+        # so that all the points are partitioned.
+        unique_ordered_indices = list(dict.fromkeys(greedy_sp_indices))
+        selected = set(unique_ordered_indices)
+        remaining_indices = [
+            i for i in range(self._x_data.getSize()) if i not in selected
+        ]
+        # Randomize the completion: otherwise the validation points would follow
+        # the arbitrary index order. It is reproducible through the global seed.
+        for i in range(len(remaining_indices) - 1, 0, -1):
+            j = int(ot.RandomGenerator.Generate() * (i + 1))
+            remaining_indices[i], remaining_indices[j] = (
+                remaining_indices[j],
+                remaining_indices[i],
+            )
+        unique_ordered_indices.extend(remaining_indices)
+
+        # Build strictly disjoint learn and validation indices
+        learn_indices = unique_ordered_indices[0:-validation_size]
+        validation_indices = unique_ordered_indices[len(learn_indices) :]
 
         # Build the learn and validation samples
         self._x_learn = self._x_data[learn_indices]
